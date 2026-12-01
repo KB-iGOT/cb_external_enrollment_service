@@ -4,11 +4,13 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.igot.cb.enrollment.service.impl.EnrollmentServiceImpl;
 import com.igot.cb.enrollment.service.impl.ProviderLicenceAlertService;
 import com.igot.cb.producer.Producer;
 import com.igot.cb.util.CbServerProperties;
+import com.igot.cb.util.ProgressDateNormaliser;
 import com.igot.cb.util.TransformUtility;
 import com.igot.cb.util.Constants;
 import com.igot.cb.transactional.cassandrautils.CassandraOperation;
@@ -255,6 +257,129 @@ public class KafkaConsumer {
         } catch (Exception e) {
             log.error("Failed to read enroll Request. Message received : " + data.value(), e);
         }
+    }
+
+    /**
+     * Processes the score reports that LTI tools send to the cios API. The API queues each report as it arrived; here
+     * it is validated, matched to the learner's enrolment and, when the learner has completed the course, turned into
+     * the record {@link #enrollUpdateConsumer} already understands.
+     * <p>
+     * A report that can never be processed (malformed, learner not enrolled) is rejected with a {@link CustomException}
+     * and goes straight to the failed topic. Any other failure is retried and, when the retries run out, also goes to
+     * the failed topic (see {@code ConsumerConfiguration#ltiScoreListenerContainerFactory}), so no report is lost.
+     */
+    @KafkaListener(topics = "${lti.course.progress.report.topic.name}",
+            groupId = "${lti.course.progress.report.consumer.group.id}",
+            containerFactory = "ltiScoreListenerContainerFactory")
+    public void receiveLtiScore(ConsumerRecord<String, String> data, Acknowledgment acknowledgment) {
+        log.info("KafkaConsumer::receiveLtiScore: topic {}, partition {}, offset {}",
+                data.topic(), data.partition(), data.offset());
+        processLtiScore(data.value());
+        acknowledgment.acknowledge();
+    }
+
+    private void processLtiScore(String message) {
+        JsonNode scoreReport = readLtiScoreReport(message);
+        String contentId = requiredLtiScoreText(scoreReport, Constants.CONTENT_ID);
+        JsonNode score = scoreReport.path(Constants.LTI_SCORE_BODY);
+        String userId = StringUtils.substringBefore(requiredLtiScoreText(score, Constants.LTI_SCORE_USER_ID),
+                Constants.USER_ID_DOMAIN_SEPARATOR);
+        if (!Constants.LTI_ACTIVITY_COMPLETED.equalsIgnoreCase(requiredLtiScoreText(score, Constants.LTI_SCORE_ACTIVITY_PROGRESS))) {
+            log.info("KafkaConsumer::processLtiScore: the user {} has not completed the course {} yet, nothing to record",
+                    userId, contentId);
+            return;
+        }
+        Map<String, Object> enrolment = readLtiEnrolment(userId, contentId);
+        if (isEnrolmentCompleted(enrolment)) {
+            log.info("KafkaConsumer::processLtiScore: the user {} has already completed the course {}, nothing to record again",
+                    userId, contentId);
+            return;
+        }
+        ObjectNode progressUpdate = buildLtiProgressUpdate(userId, score, scoreReport, enrolment, readLtiCourse(contentId));
+        producer.push(cbServerProperties.getUserProgressUpdateTopic(), progressUpdate, userId);
+        log.info("KafkaConsumer::processLtiScore: the completion of the course {} by the user {} was sent to topic {}",
+                contentId, userId, cbServerProperties.getUserProgressUpdateTopic());
+    }
+
+    private JsonNode readLtiScoreReport(String message) {
+        try {
+            JsonNode scoreReport = mapper.readTree(message);
+            if (scoreReport == null || !scoreReport.isObject()) {
+                throw ltiScoreRejected(Constants.LTI_SCORE_NOT_A_JSON_OBJECT);
+            }
+            return scoreReport;
+        } catch (JsonProcessingException e) {
+            throw ltiScoreRejected(Constants.LTI_SCORE_NOT_A_JSON_OBJECT);
+        }
+    }
+
+    private String requiredLtiScoreText(JsonNode node, String field) {
+        JsonNode value = node.path(field);
+        String text = value.isValueNode() && !value.isNull() ? value.asText() : "";
+        if (StringUtils.isBlank(text)) {
+            throw ltiScoreRejected(Constants.LTI_SCORE_MISSING_FIELD + field);
+        }
+        return text.trim();
+    }
+
+    private Map<String, Object> readLtiEnrolment(String userId, String contentId) {
+        Map<String, Object> propertyMap = new HashMap<>();
+        propertyMap.put(Constants.USER_ID, userId);
+        propertyMap.put(Constants.COURSE_ID, contentId);
+        return cassandraOperation.getRecordsByPropertiesWithoutFiltering(Constants.KEYSPACE_SUNBIRD_COURSES,
+                        Constants.TABLE_USER_EXTERNAL_ENROLMENTS, propertyMap, null, 1)
+                .stream().findFirst()
+                .orElseThrow(() -> ltiScoreRejected(Constants.LTI_USER_NOT_ENROLLED.formatted(userId, contentId)));
+    }
+
+    private boolean isEnrolmentCompleted(Map<String, Object> enrolment) {
+        return enrolment.get(Constants.STATUS) instanceof Number status
+                && status.intValue() == Constants.LTI_ENROLMENT_COMPLETED_STATUS;
+    }
+
+    /** A failure to read the course may be temporary, so it is not a rejection and the report is retried. */
+    private JsonNode readLtiCourse(String contentId) {
+        try {
+            return Objects.requireNonNullElse(transformUtility.callCiosContentReadAPi(contentId), MissingNode.getInstance());
+        } catch (CustomException e) {
+            throw new IllegalStateException(Constants.LTI_COURSE_UNREADABLE, e);
+        }
+    }
+
+    /**
+     * {@link #enrollUpdateConsumer} reads {@code courseid} as the partner's own course id and looks the course up
+     * again with {@code partnerId}, so the course is identified here by its externalId, not by the iGOT contentId.
+     */
+    private ObjectNode buildLtiProgressUpdate(String userId, JsonNode score, JsonNode scoreReport,
+                                              Map<String, Object> enrolment, JsonNode course) {
+        String externalId = course.path(Constants.EXTERNAL_ID).asText("");
+        if (StringUtils.isBlank(externalId)) {
+            throw ltiScoreRejected(Constants.LTI_COURSE_EXTERNAL_ID_MISSING);
+        }
+        ObjectNode progressUpdate = mapper.createObjectNode();
+        progressUpdate.put(Constants.USER_ID, userId);
+        progressUpdate.put(Constants.COURSE_ID, externalId);
+        progressUpdate.put(Constants.COMPLETED_ON, ProgressDateNormaliser.toIsoUtc(
+                score.path(Constants.LTI_SCORE_TIMESTAMP).asText(null),
+                scoreReport.path(Constants.LTI_SCORE_RECEIVED_AT).asText(null)));
+        progressUpdate.put(Constants.PARTNER_ID, ltiPartnerIdOf(enrolment, course));
+        return progressUpdate;
+    }
+
+    private String ltiPartnerIdOf(Map<String, Object> enrolment, JsonNode course) {
+        String partnerId = Objects.toString(enrolment.get(Constants.PARTNER_ID_REQ), "");
+        if (StringUtils.isBlank(partnerId)) {
+            partnerId = course.path(Constants.CONTENT_PARTNER).path(Constants.ID).asText("");
+        }
+        if (StringUtils.isBlank(partnerId)) {
+            throw ltiScoreRejected(Constants.LTI_PARTNER_ID_MISSING);
+        }
+        return partnerId;
+    }
+
+    /** Not logged here: the error handler logs the reason once, together with the topic, partition and offset. */
+    private CustomException ltiScoreRejected(String reason) {
+        return new CustomException(Constants.ERROR, reason, HttpStatus.BAD_REQUEST);
     }
 
     private void sendUpdatedRecordDataToKafkaToGenerateCertificate(Map<String, Object> userCourseEnrollMap, JsonNode result) {
