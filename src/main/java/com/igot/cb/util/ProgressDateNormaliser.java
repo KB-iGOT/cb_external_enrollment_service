@@ -19,8 +19,8 @@ import java.time.temporal.TemporalAccessor;
 import java.time.temporal.TemporalQueries;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -48,8 +48,9 @@ public final class ProgressDateNormaliser {
     private static final Pattern NUMBER = Pattern.compile("\\d+(\\.\\d+)?([eE][+-]?\\d+)?");
     private static final Pattern COMPACT_DATE = Pattern.compile("\\d{8}");
     private static final Pattern COMPACT_DATE_TIME = Pattern.compile("\\d{14}");
-    private static final Pattern ZONE_NAME_AT_END = Pattern.compile("(?<=\\S)\\s*\\b(UTC|GMT|IST)$", Pattern.CASE_INSENSITIVE);
     private static final String INDIA_OFFSET = "+05:30";
+    /** Zone names accepted at the end of a date, and the offset each one stands for. */
+    private static final Map<String, String> ZONE_NAME_OFFSETS = Map.of("UTC", "Z", "GMT", "Z", "IST", INDIA_OFFSET);
     private static final int MIN_EPOCH_DIGITS = 9;
     /** No real timestamp is longer; a longer text is not parsed at all, whatever it contains. */
     private static final int MAX_DATE_LENGTH = 64;
@@ -105,14 +106,28 @@ public final class ProgressDateNormaliser {
         return instant != null ? instant : parseSlashSeparated(value);
     }
 
-    /** {@code UTC} and {@code GMT} at the end become {@code Z}, {@code IST} becomes {@code +05:30}. */
+    /**
+     * {@code UTC} and {@code GMT} at the end become {@code Z}, {@code IST} becomes {@code +05:30}. The name is matched
+     * ignoring case, must follow something, and must not be glued to a preceding word ({@code xUTC}). The value has
+     * been trimmed by the caller, so whatever precedes the name is never blank. Plain string
+     * checks are used on purpose: the text comes from outside, and a regular expression for this could be made to run
+     * for a very long time.
+     */
     private static String offsetInsteadOfZoneName(String value) {
-        Matcher zoneName = ZONE_NAME_AT_END.matcher(value);
-        if (!zoneName.find()) {
-            return value;
+        for (Map.Entry<String, String> zone : ZONE_NAME_OFFSETS.entrySet()) {
+            String name = zone.getKey();
+            int nameStart = value.length() - name.length();
+            if (nameStart > 0 && value.regionMatches(true, nameStart, name, 0, name.length())) {
+                String beforeName = value.substring(0, nameStart);
+                String dateTime = beforeName.stripTrailing();
+                boolean gluedToWord = dateTime.length() == beforeName.length()
+                        && Character.isLetter(beforeName.charAt(beforeName.length() - 1));
+                if (!gluedToWord) {
+                    return dateTime + zone.getValue();
+                }
+            }
         }
-        boolean india = "IST".equalsIgnoreCase(zoneName.group(1));
-        return value.substring(0, zoneName.start()) + (india ? INDIA_OFFSET : "Z");
+        return value;
     }
 
     private static Instant parseNumber(String value) {

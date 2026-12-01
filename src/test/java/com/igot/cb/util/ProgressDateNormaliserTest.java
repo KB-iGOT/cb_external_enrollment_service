@@ -40,6 +40,9 @@ class ProgressDateNormaliserTest {
             "2026-11-26 10:15:30 UTC|2026-11-26T10:15:30.000Z",
             "2026-11-26 10:15:30 gmt|2026-11-26T10:15:30.000Z",
             "2026-11-26 10:15:30Z|2026-11-26T10:15:30.000Z",
+            "2026-11-26 10:15:30UTC|2026-11-26T10:15:30.000Z",
+            "2026-11-26 15:45:30IST|2026-11-26T10:15:30.000Z",
+            "26 Nov 2026 10:15 Utc|2026-11-26T10:15:00.000Z",
             // date only
             "2026-11-26|2026-11-26T00:00:00.000Z",
             "2026/11/26|2026-11-26T00:00:00.000Z",
@@ -90,7 +93,7 @@ class ProgressDateNormaliserTest {
     @NullAndEmptySource
     @ValueSource(strings = {"   ", "not a date", "garbage 2026", "2026-13-45", "2026-02-30", "2026-11-31", "2026", "12345",
             "26/13/2026", "01/02/2026", "02/01/2026", "Mon, 26 Nov 2026 17:22:10 GMT", "26 Nov 2026 25:00:00", "-1795688130",
-            "99999999999999999999999"})
+            "99999999999999999999999", "UTC", "IST", "IS", "2026-11-26 10:15:30 xUTC", " GMT"})
     void emptyAmbiguousOrUnrecognisedDate_isReplacedByTheFallback(String raw) {
         assertEquals(FALLBACK, ProgressDateNormaliser.toIsoUtc(raw, FALLBACK));
     }
