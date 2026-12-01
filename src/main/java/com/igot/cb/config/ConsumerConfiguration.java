@@ -112,14 +112,17 @@ public class ConsumerConfiguration {
         }, backOff);
         errorHandler.addNotRetryableExceptions(CustomException.class);
         errorHandler.setCommitRecovered(true);
-        errorHandler.setRetryListeners((consumerRecord, exception, attempt) ->
-                log.warn("LTI score report at topic {}, partition {}, offset {} failed on attempt {}, will retry: {}",
-                        consumerRecord.topic(), consumerRecord.partition(), consumerRecord.offset(), attempt,
-                        rootOf(exception).getMessage()));
+        errorHandler.setRetryListeners(this::logLtiScoreRetry);
         return errorHandler;
     }
 
-    private void logLtiScoreSentToFailedTopic(ConsumerRecord<?, ?> consumerRecord, Exception exception, String failedTopic) {
+    void logLtiScoreRetry(ConsumerRecord<?, ?> consumerRecord, Exception exception, int attempt) {
+        log.warn("LTI score report at topic {}, partition {}, offset {} failed on attempt {}, will retry: {}",
+                consumerRecord.topic(), consumerRecord.partition(), consumerRecord.offset(), attempt,
+                rootOf(exception).getMessage());
+    }
+
+    void logLtiScoreSentToFailedTopic(ConsumerRecord<?, ?> consumerRecord, Exception exception, String failedTopic) {
         Throwable cause = rootOf(exception);
         if (cause instanceof CustomException) {
             log.error("LTI score report at topic {}, partition {}, offset {} was rejected and sent to {}: {}",

@@ -254,8 +254,9 @@ class KafkaConsumerLtiScoreTest {
         when(transformUtility.callCiosContentReadAPi(CONTENT_ID))
                 .thenThrow(new CustomException(Constants.ERROR, "down", HttpStatus.INTERNAL_SERVER_ERROR));
 
-        IllegalStateException thrown = assertThrows(IllegalStateException.class,
-                () -> receive(report("\"" + CONTENT_ID + "\"", completedScore("\"2026-11-25T17:22:10Z\""))));
+        String message = report("\"" + CONTENT_ID + "\"", completedScore("\"2026-11-25T17:22:10Z\""));
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> receive(message));
 
         assertEquals(Constants.LTI_COURSE_UNREADABLE, thrown.getMessage());
         verify(acknowledgment, never()).acknowledge();
@@ -269,8 +270,9 @@ class KafkaConsumerLtiScoreTest {
         courseIs("{\"externalId\":\"EXT\"}");
         doThrow(new IllegalStateException("kafka down")).when(producer).push(any(), any(), any());
 
-        assertThrows(IllegalStateException.class,
-                () -> receive(report("\"" + CONTENT_ID + "\"", completedScore("\"2026-11-25T17:22:10Z\""))));
+        String message = report("\"" + CONTENT_ID + "\"", completedScore("\"2026-11-25T17:22:10Z\""));
+
+        assertThrows(IllegalStateException.class, () -> receive(message));
 
         verify(acknowledgment, never()).acknowledge();
     }
@@ -278,6 +280,22 @@ class KafkaConsumerLtiScoreTest {
     @Test
     void messageThatIsNotJson_isRejected() {
         assertRejected("not json at all", Constants.LTI_SCORE_NOT_A_JSON_OBJECT);
+    }
+
+    @Test
+    void emptyMessage_isRejected() {
+        assertRejected("", Constants.LTI_SCORE_NOT_A_JSON_OBJECT);
+    }
+
+    @Test
+    void enrolmentWithoutAStatus_isTreatedAsNotCompleted() throws Exception {
+        progressTopicIs();
+        enrolmentIs(null, PARTNER_ID);
+        courseIs("{\"externalId\":\"EXT\"}");
+
+        receive(report("\"" + CONTENT_ID + "\"", completedScore("\"2026-11-25T17:22:10Z\"")));
+
+        verify(producer).push(eq(PROGRESS_TOPIC), any(), anyString());
     }
 
     @Test

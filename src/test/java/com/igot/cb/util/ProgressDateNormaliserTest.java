@@ -89,9 +89,19 @@ class ProgressDateNormaliserTest {
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {"   ", "not a date", "garbage 2026", "2026-13-45", "2026-02-30", "2026-11-31", "2026", "12345",
-            "26/13/2026", "01/02/2026", "02/01/2026", "Mon, 26 Nov 2026 17:22:10 GMT", "26 Nov 2026 25:00:00", "-1795688130"})
+            "26/13/2026", "01/02/2026", "02/01/2026", "Mon, 26 Nov 2026 17:22:10 GMT", "26 Nov 2026 25:00:00", "-1795688130",
+            "99999999999999999999999"})
     void emptyAmbiguousOrUnrecognisedDate_isReplacedByTheFallback(String raw) {
         assertEquals(FALLBACK, ProgressDateNormaliser.toIsoUtc(raw, FALLBACK));
+    }
+
+    @Test
+    void veryLongText_isNotParsed_andIsReplacedByTheFallback() {
+        String longNumber = "1".repeat(100_000);
+        String longText = "2026-11-25 " + " ".repeat(100) + "17:22:10";
+
+        assertEquals(FALLBACK, ProgressDateNormaliser.toIsoUtc(longNumber, FALLBACK));
+        assertEquals(FALLBACK, ProgressDateNormaliser.toIsoUtc(longText, FALLBACK));
     }
 
     @Test
@@ -112,6 +122,8 @@ class ProgressDateNormaliserTest {
     @ParameterizedTest
     @ValueSource(strings = {"2026-11-25T17:22:10+0000", "25-Nov-2026 5:22:10 PM", "1795688130123456789", "20261125T172210Z"})
     void outputIsAlwaysParsableByTheCertificateStep(String raw) {
-        assertDoesNotThrow(() -> Instant.parse(ProgressDateNormaliser.toIsoUtc(raw, FALLBACK)));
+        String normalised = ProgressDateNormaliser.toIsoUtc(raw, FALLBACK);
+
+        assertDoesNotThrow(() -> Instant.parse(normalised));
     }
 }

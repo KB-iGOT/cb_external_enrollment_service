@@ -304,7 +304,7 @@ public class KafkaConsumer {
     private JsonNode readLtiScoreReport(String message) {
         try {
             JsonNode scoreReport = mapper.readTree(message);
-            if (scoreReport == null || !scoreReport.isObject()) {
+            if (!scoreReport.isObject()) {
                 throw ltiScoreRejected(Constants.LTI_SCORE_NOT_A_JSON_OBJECT);
             }
             return scoreReport;

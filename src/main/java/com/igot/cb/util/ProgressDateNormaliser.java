@@ -51,6 +51,8 @@ public final class ProgressDateNormaliser {
     private static final Pattern ZONE_NAME_AT_END = Pattern.compile("(?<=\\S)\\s*\\b(UTC|GMT|IST)$", Pattern.CASE_INSENSITIVE);
     private static final String INDIA_OFFSET = "+05:30";
     private static final int MIN_EPOCH_DIGITS = 9;
+    /** No real timestamp is longer; a longer text is not parsed at all, whatever it contains. */
+    private static final int MAX_DATE_LENGTH = 64;
     private static final BigDecimal MILLIS_FROM = BigDecimal.valueOf(100_000_000_000L);
     private static final BigDecimal MICROS_FROM = BigDecimal.valueOf(100_000_000_000_000L);
     private static final BigDecimal NANOS_FROM = BigDecimal.valueOf(100_000_000_000_000_000L);
@@ -92,6 +94,9 @@ public final class ProgressDateNormaliser {
         if (StringUtils.isBlank(date)) {
             return null;
         }
+        if (date.length() > MAX_DATE_LENGTH) {
+            return null;
+        }
         String value = offsetInsteadOfZoneName(date.trim().replaceAll("\\s+", " "));
         Instant instant = parseNumber(value);
         if (instant == null) {
@@ -130,14 +135,25 @@ public final class ProgressDateNormaliser {
             if (number.toBigInteger().toString().length() < MIN_EPOCH_DIGITS) {
                 return null;
             }
-            long nanosPerUnit = number.compareTo(NANOS_FROM) >= 0 ? 1L
-                    : number.compareTo(MICROS_FROM) >= 0 ? 1_000L
-                    : number.compareTo(MILLIS_FROM) >= 0 ? 1_000_000L : NANOS_PER_SECOND;
-            long nanos = number.multiply(BigDecimal.valueOf(nanosPerUnit)).toBigInteger().longValueExact();
+            long nanos = number.multiply(BigDecimal.valueOf(nanosPerEpochUnit(number))).toBigInteger().longValueExact();
             return Instant.ofEpochSecond(Math.floorDiv(nanos, NANOS_PER_SECOND), Math.floorMod(nanos, NANOS_PER_SECOND));
         } catch (ArithmeticException | DateTimeException e) {
             return null;
         }
+    }
+
+    /** How many nanoseconds one unit of the epoch number is worth, judged by the size of the number. */
+    private static long nanosPerEpochUnit(BigDecimal epochNumber) {
+        if (epochNumber.compareTo(NANOS_FROM) >= 0) {
+            return 1L;
+        }
+        if (epochNumber.compareTo(MICROS_FROM) >= 0) {
+            return 1_000L;
+        }
+        if (epochNumber.compareTo(MILLIS_FROM) >= 0) {
+            return 1_000_000L;
+        }
+        return NANOS_PER_SECOND;
     }
 
     private static Instant parseSlashSeparated(String value) {
@@ -163,9 +179,6 @@ public final class ProgressDateNormaliser {
         try {
             TemporalAccessor parsed = formatter.parse(value);
             LocalDate date = parsed.query(TemporalQueries.localDate());
-            if (date == null) {
-                return null;
-            }
             LocalTime time = Objects.requireNonNullElse(parsed.query(TemporalQueries.localTime()), LocalTime.MIDNIGHT);
             ZoneOffset offset = Objects.requireNonNullElse(parsed.query(TemporalQueries.offset()), ZoneOffset.UTC);
             return LocalDateTime.of(date, time).toInstant(offset);
