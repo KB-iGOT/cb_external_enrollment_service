@@ -6,7 +6,6 @@ import com.igot.cb.util.exceptions.CustomException;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
-import org.mockito.ArgumentCaptor;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -17,6 +16,7 @@ import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.MessageListenerContainer;
@@ -55,7 +55,7 @@ class ConsumerConfigurationLtiScoreTest {
     private final CapturingAppender logs = new CapturingAppender();
     private Level originalLevel;
     private final ConsumerConfiguration configuration = new ConsumerConfiguration(mock(EnrollmentServiceImpl.class), new ObjectMapper());
-    private final ConsumerRecord<String, String> record =
+    private final ConsumerRecord<String, String> progressReportRecord =
             new ConsumerRecord<>("dev.lti.course.progress.report", 2, 7L, "user-1", "{}");
 
     @BeforeEach
@@ -82,7 +82,7 @@ class ConsumerConfigurationLtiScoreTest {
 
     @Test
     void retry_isLoggedWithTheLocationTheAttemptAndTheRealReason() {
-        configuration.logLtiScoreRetry(record, new RuntimeException("wrapper", new IllegalStateException("cios down")), 2);
+        configuration.logLtiScoreRetry(progressReportRecord, new RuntimeException("wrapper", new IllegalStateException("cios down")), 2);
 
         LogEvent event = logs.events.get(0);
         assertEquals(Level.WARN, event.getLevel());
@@ -92,7 +92,7 @@ class ConsumerConfigurationLtiScoreTest {
 
     @Test
     void rejection_isLoggedWithTheReasonOnly() {
-        configuration.logLtiScoreSentToFailedTopic(record, new RuntimeException("wrapper",
+        configuration.logLtiScoreSentToFailedTopic(progressReportRecord, new RuntimeException("wrapper",
                 new CustomException("ERROR", "missing field", HttpStatus.BAD_REQUEST)), "failed.topic");
 
         LogEvent event = logs.events.get(0);
@@ -104,7 +104,7 @@ class ConsumerConfigurationLtiScoreTest {
 
     @Test
     void failureAfterRetries_isLoggedWithTheStackTrace() {
-        configuration.logLtiScoreSentToFailedTopic(record, new IllegalStateException("cios down"), "failed.topic");
+        configuration.logLtiScoreSentToFailedTopic(progressReportRecord, new IllegalStateException("cios down"), "failed.topic");
 
         LogEvent event = logs.events.get(0);
         assertEquals(Level.ERROR, event.getLevel());
@@ -116,7 +116,6 @@ class ConsumerConfigurationLtiScoreTest {
     @SuppressWarnings("unchecked")
     @Test
     void ltiScoreFactory_acknowledgesManually_soThatARecoveredReportCanBeCommitted() {
-        ConsumerConfiguration configuration = new ConsumerConfiguration(mock(EnrollmentServiceImpl.class), new ObjectMapper());
         ReflectionTestUtils.setField(configuration, "kafkabootstrapAddress", "localhost:9092");
         ReflectionTestUtils.setField(configuration, "kafkaOffsetResetValue", "latest");
         ReflectionTestUtils.setField(configuration, "kafkaMaxPollInterval", 15000);
@@ -134,13 +133,11 @@ class ConsumerConfigurationLtiScoreTest {
     void rejectedReport_isNotRetried_andIsSentToTheFailedTopic() {
         KafkaTemplate<String, String> kafkaTemplate = mock(KafkaTemplate.class);
         when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.completedFuture(null));
-        ConsumerConfiguration configuration = new ConsumerConfiguration(mock(EnrollmentServiceImpl.class), new ObjectMapper());
         DefaultErrorHandler errorHandler = configuration.buildLtiScoreErrorHandler(kafkaTemplate, "dev.lti.course.progress.report.failure");
-        ConsumerRecord<String, String> record = new ConsumerRecord<>("dev.lti.course.progress.report", 0, 7L, "user-1", "{}");
         RuntimeException rejection = new RuntimeException("listener failed",
                 new CustomException("ERROR", "missing field", HttpStatus.BAD_REQUEST));
 
-        errorHandler.handleOne(rejection, record, mock(Consumer.class), mock(MessageListenerContainer.class));
+        errorHandler.handleOne(rejection, progressReportRecord, mock(Consumer.class), mock(MessageListenerContainer.class));
 
         ArgumentCaptor<ProducerRecord<String, String>> sent = ArgumentCaptor.forClass(ProducerRecord.class);
         verify(kafkaTemplate).send(sent.capture());
