@@ -272,6 +272,22 @@ public class Constants {
     public static final String NOTIFICATIONS = "notifications";
     public static final String SYSTEM = "system";
 
+    // LTI score consumer
+    public static final String LTI_SCORE_BODY = "body";
+    public static final String LTI_SCORE_RECEIVED_AT = "receivedAt";
+    public static final String LTI_SCORE_USER_ID = "userId";
+    public static final String LTI_SCORE_ACTIVITY_PROGRESS = "activityProgress";
+    public static final String LTI_SCORE_TIMESTAMP = "timestamp";
+    public static final String LTI_ACTIVITY_COMPLETED = "Completed";
+    public static final int LTI_ENROLMENT_COMPLETED_STATUS = 2;
+    public static final String USER_ID_DOMAIN_SEPARATOR = "@";
+    public static final String LTI_SCORE_NOT_A_JSON_OBJECT = "The score report is not a JSON object";
+    public static final String LTI_SCORE_MISSING_FIELD = "The score report is missing the mandatory field: ";
+    public static final String LTI_USER_NOT_ENROLLED = "The user %s is not enrolled in the course %s, or the enrolment could not be read";
+    public static final String LTI_COURSE_EXTERNAL_ID_MISSING = "The course has no externalId, so the completion cannot be recorded";
+    public static final String LTI_PARTNER_ID_MISSING = "The partner of the course could not be found, so the completion cannot be recorded";
+    public static final String LTI_COURSE_UNREADABLE = "Unable to read the course details at this time";
+
     private Constants() {
     }
 }
