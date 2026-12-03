@@ -195,6 +195,19 @@ class CacheServiceTest {
 
         verify(jedis).select(0);
         verify(jedis).hset(key, fields);
+        verify(jedis).expire(key, 3600L);
+    }
+
+    @Test
+    void putAllHashFields_Exception() {
+        String key = "hashKey";
+        Map<String, String> fields = new HashMap<>();
+        fields.put("f1", "v1");
+
+        when(jedis.hset(key, fields)).thenThrow(new RuntimeException("Test exception"));
+
+        assertDoesNotThrow(() -> cacheService.putAllHashFields(key, 0, fields));
+        verify(jedis, never()).expire(anyString(), anyLong());
     }
 
     @Test

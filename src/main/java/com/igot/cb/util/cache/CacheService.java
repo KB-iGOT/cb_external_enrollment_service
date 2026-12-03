@@ -88,7 +88,8 @@ public class CacheService {
     try (Jedis jedis = jedisPool.getResource()) {
       jedis.select(dbIndex);
       jedis.hset(key, fieldValueMap);
-      log.debug("Hash with {} fields saved to database {} under key: {}", fieldValueMap.size(), dbIndex, key);
+      jedis.expire(key, cacheTtl);
+      log.debug("Hash with {} fields saved to database {} under key: {} (ttl {}s)", fieldValueMap.size(), dbIndex, key, cacheTtl);
     } catch (Exception e) {
       log.error("Error while putting hash fields in Redis cache: {} ", e.getMessage());
     }
