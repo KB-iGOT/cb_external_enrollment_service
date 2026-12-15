@@ -5,8 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.igot.cb.enrollment.service.impl.EnrollmentServiceImpl;
 import com.igot.cb.util.Constants;
 import com.igot.cb.util.dto.SBApiResponse;
+import com.igot.cb.util.exceptions.CustomException;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -15,10 +18,13 @@ import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.config.KafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.ConsumerRecordRecoverer;
+import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
 import org.springframework.util.backoff.FixedBackOff;
 
 import java.util.HashMap;
@@ -73,6 +79,63 @@ public class ConsumerConfiguration {
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
         factory.setCommonErrorHandler(new DefaultErrorHandler(buildPaidCourseRecoverer(), new FixedBackOff(1000L, 3)));
         return factory;
+    }
+
+    // Dedicated factory for the LTI score listener only (see KafkaConsumer#receiveLtiScore). A report that fails for a
+    // temporary reason is retried; one that is rejected (CustomException) is not. Either way, once it cannot be
+    // processed it is published, unchanged, to the failed topic, with the reason in the headers, and its offset is
+    // committed so that it does not block the partition.
+    @Bean
+    KafkaListenerContainerFactory<ConcurrentMessageListenerContainer<String, String>> ltiScoreListenerContainerFactory(
+            KafkaTemplate<String, String> kafkaTemplate,
+            @Value("${lti.course.progress.report.failure.topic.name}") String failedTopic) {
+        ConcurrentKafkaListenerContainerFactory<String, String> factory = new ConcurrentKafkaListenerContainerFactory<>();
+        factory.setConsumerFactory(consumerFactory());
+        factory.setConcurrency(4);
+        factory.getContainerProperties().setPollTimeout(3000);
+        factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
+        factory.setCommonErrorHandler(buildLtiScoreErrorHandler(kafkaTemplate, failedTopic));
+        return factory;
+    }
+
+    DefaultErrorHandler buildLtiScoreErrorHandler(KafkaTemplate<String, String> kafkaTemplate, String failedTopic) {
+        // Waits 1s, 2s and 4s: the whole sequence has to stay below kafka.max.poll.interval.ms.
+        ExponentialBackOffWithMaxRetries backOff = new ExponentialBackOffWithMaxRetries(3);
+        backOff.setInitialInterval(1000L);
+        backOff.setMultiplier(2.0);
+        // A negative partition lets Kafka choose the partition of the failed topic.
+        ConsumerRecordRecoverer failedTopicPublisher = new DeadLetterPublishingRecoverer(kafkaTemplate,
+                (consumerRecord, exception) -> new TopicPartition(failedTopic, -1));
+        DefaultErrorHandler errorHandler = new DefaultErrorHandler((consumerRecord, exception) -> {
+            logLtiScoreSentToFailedTopic(consumerRecord, exception, failedTopic);
+            failedTopicPublisher.accept(consumerRecord, exception);
+        }, backOff);
+        errorHandler.addNotRetryableExceptions(CustomException.class);
+        errorHandler.setCommitRecovered(true);
+        errorHandler.setRetryListeners(this::logLtiScoreRetry);
+        return errorHandler;
+    }
+
+    void logLtiScoreRetry(ConsumerRecord<?, ?> consumerRecord, Exception exception, int attempt) {
+        log.warn("LTI score report at topic {}, partition {}, offset {} failed on attempt {}, will retry: {}",
+                consumerRecord.topic(), consumerRecord.partition(), consumerRecord.offset(), attempt,
+                rootOf(exception).getMessage());
+    }
+
+    void logLtiScoreSentToFailedTopic(ConsumerRecord<?, ?> consumerRecord, Exception exception, String failedTopic) {
+        Throwable cause = rootOf(exception);
+        if (cause instanceof CustomException) {
+            log.error("LTI score report at topic {}, partition {}, offset {} was rejected and sent to {}: {}",
+                    consumerRecord.topic(), consumerRecord.partition(), consumerRecord.offset(), failedTopic, cause.getMessage());
+        } else {
+            log.error("LTI score report at topic {}, partition {}, offset {} could not be processed even after retrying and was sent to {}",
+                    consumerRecord.topic(), consumerRecord.partition(), consumerRecord.offset(), failedTopic, cause);
+        }
+    }
+
+    /** The container wraps what the listener threw, so the real reason is one level down. */
+    private Throwable rootOf(Exception exception) {
+        return exception.getCause() != null ? exception.getCause() : exception;
     }
 
     // Package-private (rather than folded into the lambda) so it can be unit tested directly by
